@@ -2,6 +2,35 @@
 
 **Multi-Tier Semantic LLM Gateway & Fault-Tolerant Proxy**
 
+## What does Strata do?
+
+Strata sits between your application and a large language model (LLM). Instead of paying
+for the model to answer the same question repeatedly, Strata checks whether it already
+has a reusable answer. This can reduce API costs and response times for repeated requests.
+
+- **Reuse identical requests:** L1 Redis caching returns previously stored responses.
+  Chat requests are identified by the complete payload, including the model, conversation,
+  tools, and generation options.
+- **Recognize similar questions:** for eligible single-turn text requests, L2 vector search
+  can reuse a fresh answer to a semantically similar question. For example, "What is the
+  capital of France?" and "France's capital city?" may share a cached answer.
+- **Protect conversational context:** multi-message conversations and requests with tools
+  skip semantic caching. Only an identical full request can reuse an L1 response, preventing
+  follow-up questions from accidentally receiving an answer from a different conversation.
+- **Call the model when needed:** cache misses go to the configured provider. Concurrent
+  identical misses are coalesced, while retries and a circuit breaker help handle provider
+  failures. Strata does not automatically fail over to a different provider.
+- **Work with existing clients:** `/v1/chat/completions` supports non-streaming
+  OpenAI-compatible requests, while `/api/query` provides the simple query API.
+- **Show the results:** the built-in `/dashboard` displays cache hits, latency, and estimated
+  cost savings; `/metrics` exposes Prometheus metrics.
+
+Use Strata for applications with repeated questions, chat integrations, and tool-bearing
+agent requests where you want caching without treating conversational follow-ups as
+independent questions. It forwards tool definitions and tool-call responses through an
+OpenAI-compatible provider; it does not execute tools itself. The default mock provider
+lets you explore the gateway without an LLM API key, but Redis is still required.
+
 Based on [bhairavaa/semantic-cache-server](https://github.com/bhairavaa/semantic-cache-server),
 under the MIT license. The original copyright and license are retained in [LICENSE](LICENSE).
 
