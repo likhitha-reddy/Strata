@@ -31,9 +31,6 @@ independent questions. It forwards tool definitions and tool-call responses thro
 OpenAI-compatible provider; it does not execute tools itself. The default mock provider
 lets you explore the gateway without an LLM API key, but Redis is still required.
 
-Based on [bhairavaa/semantic-cache-server](https://github.com/bhairavaa/semantic-cache-server),
-under the MIT license. The original copyright and license are retained in [LICENSE](LICENSE).
-
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
