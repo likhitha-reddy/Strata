@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     rate_limit_requests_per_minute: int = 120
 
     # --- app ---
-    app_name: str = "semantic-cache-server"
+    app_name: str = "Strata"
     log_level: str = "INFO"
     environment: Literal["development", "production", "test"] = "development"
     # Only consumed by run.py -- the uvicorn CLI has no way to read .env for

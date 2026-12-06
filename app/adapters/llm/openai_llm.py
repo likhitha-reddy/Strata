@@ -1,8 +1,10 @@
 import time
 
 from openai import AsyncOpenAI
+from openai.types.chat import ChatCompletion
 
 from app.adapters.llm.base import LLMProvider, LLMResponse
+from app.core.models import ChatCompletionRequest
 
 
 class OpenAILLMProvider(LLMProvider):
@@ -46,4 +48,13 @@ class OpenAILLMProvider(LLMProvider):
             input_tokens=usage.prompt_tokens if usage else None,
             output_tokens=usage.completion_tokens if usage else None,
             latency_ms=latency_ms,
+        )
+
+    async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:
+        # Raw SDK transport preserves standard options and tool messages without
+        # narrowing them to a text-only prompt or discarding upstream choices.
+        return await self._client.post(
+            "/chat/completions",
+            body=request.model_dump(mode="json", exclude_unset=True),
+            cast_to=ChatCompletion,
         )

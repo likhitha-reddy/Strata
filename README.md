@@ -1,4 +1,9 @@
-# Semantic Cache Server
+# Strata
+
+**Multi-Tier Semantic LLM Gateway & Fault-Tolerant Proxy**
+
+Based on [bhairavaa/semantic-cache-server](https://github.com/bhairavaa/semantic-cache-server),
+under the MIT license. The original copyright and license are retained in [LICENSE](LICENSE).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
@@ -17,6 +22,38 @@
 
 A tiered caching layer that sits in front of an LLM and avoids redundant calls by detecting
 semantically similar prior questions, not just identical ones.
+
+## OpenAI-compatible chat gateway
+
+`POST /v1/chat/completions` accepts non-streaming OpenAI chat requests:
+
+```json
+{
+  "model": "gpt-4o-mini",
+  "messages": [{"role": "user", "content": "What is the capital of France?"}],
+  "stream": false
+}
+```
+
+Responses use the OpenAI `chat.completion` shape, including `id`, `created`, `model`,
+`choices` (assistant messages and finish reasons), and `usage`. With `LLM_PROVIDER=openai`,
+the requested model, full message history, tools, and other options are forwarded unchanged
+to the configured OpenAI-compatible upstream. Configure `OPENAI_BASE_URL` for another gateway.
+The default mock provider returns simulated responses, not real tool execution.
+
+**Multi-Turn Agentic Bypass:** requests with more than one message or a supplied `tools`
+field (including an empty list) use only L1 exact-hash caching. On a miss they go directly
+through coalescing and the resilient LLM call, with no embedding, L2 lookup, or L2 write.
+L1 keys hash the complete request, including ordered messages, roles, model, tools, and
+generation options; chat and legacy query caches are isolated. Single text user messages
+may use L2, but only entries with the same model and options can match.
+
+`/api/query` and `/dashboard` retain their existing behavior and response contracts.
+Streaming (`stream: true`) is not supported and returns a validation error. The Anthropic
+adapter supports text system/user/assistant chat plus `max_tokens`, `temperature`, `top_p`,
+and `stop`; unsupported options or tools return HTTP 400 rather than being silently dropped.
+
+Run regression tests with `python -m pytest tests` after installing `.[dev]`.
 
 ## Screenshots
 

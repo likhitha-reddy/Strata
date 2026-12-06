@@ -84,7 +84,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("shutdown")
 
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app = FastAPI(
+    title=settings.app_name,
+    description="Multi-Tier Semantic LLM Gateway & Fault-Tolerant Proxy",
+    lifespan=lifespan,
+)
 app.add_middleware(RequestIDMiddleware)
 
 

@@ -1,8 +1,12 @@
 import asyncio
 import hashlib
+import json
 import time
 
+from openai.types.chat import ChatCompletion
+
 from app.adapters.llm.base import LLMProvider, LLMResponse
+from app.core.models import ChatCompletionRequest, make_chat_completion
 
 
 class MockLLMProvider(LLMProvider):
@@ -36,4 +40,12 @@ class MockLLMProvider(LLMProvider):
             input_tokens=len(prompt.split()),
             output_tokens=len(text.split()),
             latency_ms=elapsed_ms,
+        )
+
+    async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:
+        response = await self.generate(
+            json.dumps(request.model_dump(mode="json", exclude_unset=True), sort_keys=True)
+        )
+        return make_chat_completion(
+            request.model, response.text, response.input_tokens or 0, response.output_tokens or 0
         )

@@ -2,13 +2,14 @@ import json
 import time
 import uuid
 
+from openai.types.chat import ChatCompletion
 from redis.asyncio import Redis
 
 from app.adapters.embeddings.base import EmbeddingProvider
 from app.adapters.llm.base import LLMProvider
 from app.adapters.vector_store.base import VectorStoreAdapter
 from app.core.logging_config import get_logger
-from app.core.models import QueryResponse
+from app.core.models import CacheHitType, ChatCompletionRequest, QueryResponse
 from app.core.normalization import digest, normalize
 from app.core.pricing import estimate_cost_usd
 from app.core.resilience import call_embedding_resilient, call_llm_resilient
@@ -27,6 +28,10 @@ class CacheOrchestrator:
     match -> request coalescing -> LLM on a full miss, with write-back to
     both cache layers and a single stats-recording call site so every
     branch reports consistently.
+
+    Chat requests hash the full payload. Only single user-text requests
+    without tools participate in L2; model/options scope isolates their
+    semantic entries from other chat requests and the legacy query API.
 
     L2 staleness: Redis's `cache:valid:{id}` key (not the vector DB) is the
     source of truth for whether an L2 entry is still fresh. A semantic
@@ -57,9 +62,35 @@ class CacheOrchestrator:
         self._l2_stale_after_seconds = l2_stale_after_seconds
 
     async def handle_query(self, query: str) -> QueryResponse:
+        response, _ = await self._handle_request(query)
+        return response
+
+    async def handle_chat_completion(self, request: ChatCompletionRequest) -> ChatCompletion:
+        self._llm.validate_chat_request(request)
+        query = request.semantic_query
+        if query is None:
+            query = json.dumps(
+                [message.model_dump(mode="json") for message in request.messages],
+                sort_keys=True,
+            )
+        _, payload = await self._handle_request(query, request)
+        return ChatCompletion.model_validate_json(payload["completion"])
+
+    async def _handle_request(
+        self, query: str, chat_request: ChatCompletionRequest | None = None
+    ) -> tuple[QueryResponse, dict]:
         start = time.perf_counter()
         normalized = normalize(query)
-        query_digest = digest(normalized)
+        semantic_scope = None
+        allow_semantic = True
+        if chat_request is None:
+            query_digest = digest(normalized)
+        else:
+            body = chat_request.model_dump(mode="json", exclude_unset=True)
+            query_digest = digest("chat:" + json.dumps(body, sort_keys=True, separators=(",", ":")))
+            allow_semantic = chat_request.semantic_query is not None
+            scope = {key: value for key, value in body.items() if key != "messages"}
+            semantic_scope = digest(json.dumps(scope, sort_keys=True, separators=(",", ":")))
         l1_key = f"{L1_KEY_PREFIX}{query_digest}"
 
         cached_raw = await self._redis.get(l1_key)
@@ -69,9 +100,16 @@ class CacheOrchestrator:
                 payload["answer"], "exact", None, start, "l1_redis", normalized, payload
             )
 
-        embedding = await call_embedding_resilient(self._embedder.embed_text, query)
-        matches = await self._vector_store.query(embedding, top_k=1)
-        if matches and matches[0].score >= self._similarity_threshold:
+        embedding = None
+        matches = []
+        if allow_semantic:
+            embedding = await call_embedding_resilient(self._embedder.embed_text, query)
+            matches = await self._vector_store.query(embedding, top_k=1)
+        if (
+            matches
+            and matches[0].score >= self._similarity_threshold
+            and matches[0].metadata.get("semantic_scope") == semantic_scope
+        ):
             best = matches[0]
             if await self._redis.exists(f"{VALID_KEY_PREFIX}{best.id}"):
                 payload = {
@@ -80,6 +118,8 @@ class CacheOrchestrator:
                     "input_tokens": best.metadata.get("input_tokens", 0),
                     "output_tokens": best.metadata.get("output_tokens", 0),
                 }
+                if chat_request is not None:
+                    payload["completion"] = best.metadata["completion"]
                 await self._redis.set(l1_key, json.dumps(payload), ex=self._l1_ttl_seconds)
                 return await self._respond(
                     payload["answer"],
@@ -94,7 +134,9 @@ class CacheOrchestrator:
             # queue for the background pruner and fall through to a full miss.
             await self._redis.sadd(STALE_CANDIDATES_KEY, best.id)
 
-        return await self._handle_miss(query, normalized, l1_key, query_digest, embedding, start)
+        return await self._handle_miss(
+            query, normalized, l1_key, query_digest, embedding, start, chat_request, semantic_scope
+        )
 
     async def _handle_miss(
         self,
@@ -102,9 +144,11 @@ class CacheOrchestrator:
         normalized: str,
         l1_key: str,
         query_digest: str,
-        embedding: list[float],
+        embedding: list[float] | None,
         start: float,
-    ) -> QueryResponse:
+        chat_request: ChatCompletionRequest | None = None,
+        semantic_scope: str | None = None,
+    ) -> tuple[QueryResponse, dict]:
         token = await self._coalescer.try_become_leader(query_digest)
         if token is None:
             coalesced_raw = await self._coalescer.wait_for_result(l1_key)
@@ -118,30 +162,45 @@ class CacheOrchestrator:
             token = await self._coalescer.try_become_leader(query_digest)
 
         try:
-            llm_response = await call_llm_resilient(self._llm.generate, query)
-            payload = {
-                "answer": llm_response.text,
-                "model": llm_response.model,
-                "input_tokens": llm_response.input_tokens or 0,
-                "output_tokens": llm_response.output_tokens or 0,
-            }
-            entry_id = str(uuid.uuid4())
+            if chat_request is None:
+                llm_response = await call_llm_resilient(self._llm.generate, query)
+                payload = {
+                    "answer": llm_response.text,
+                    "model": llm_response.model,
+                    "input_tokens": llm_response.input_tokens or 0,
+                    "output_tokens": llm_response.output_tokens or 0,
+                }
+            else:
+                completion = await call_llm_resilient(self._llm.chat, chat_request)
+                usage = completion.usage
+                payload = {
+                    "answer": completion.choices[0].message.content or "",
+                    "model": completion.model,
+                    "input_tokens": usage.prompt_tokens if usage else 0,
+                    "output_tokens": usage.completion_tokens if usage else 0,
+                    "completion": completion.model_dump_json(),
+                }
 
             await self._redis.set(l1_key, json.dumps(payload), ex=self._l1_ttl_seconds)
-            await self._vector_store.upsert(
-                id=entry_id,
-                embedding=embedding,
-                metadata={**payload, "normalized_query": normalized, "created_at": time.time()},
-            )
-            await self._redis.set(
-                f"{VALID_KEY_PREFIX}{entry_id}", "1", ex=self._l2_stale_after_seconds
-            )
+            if embedding is not None:
+                entry_id = str(uuid.uuid4())
+                metadata = {
+                    **payload, "normalized_query": normalized, "created_at": time.time()
+                }
+                if semantic_scope is not None:
+                    metadata["semantic_scope"] = semantic_scope
+                await self._vector_store.upsert(
+                    id=entry_id, embedding=embedding, metadata=metadata
+                )
+                await self._redis.set(
+                    f"{VALID_KEY_PREFIX}{entry_id}", "1", ex=self._l2_stale_after_seconds
+                )
             return await self._respond(
                 payload["answer"],
                 "none",
                 None,
                 start,
-                f"llm_{llm_response.model}",
+                f"llm_{payload['model']}",
                 normalized,
                 payload,
             )
@@ -152,13 +211,13 @@ class CacheOrchestrator:
     async def _respond(
         self,
         answer: str,
-        cache_hit: str,
+        cache_hit: CacheHitType,
         similarity_score: float | None,
         start: float,
         source: str,
         normalized_query: str,
         payload: dict,
-    ) -> QueryResponse:
+    ) -> tuple[QueryResponse, dict]:
         latency_ms = (time.perf_counter() - start) * 1000
         cost_saved_usd = 0.0
         if cache_hit in ("exact", "semantic"):
@@ -191,4 +250,4 @@ class CacheOrchestrator:
             latency_ms=latency_ms,
             source=source,
             cost_saved_usd=cost_saved_usd,
-        )
+        ), payload

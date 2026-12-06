@@ -1,4 +1,10 @@
-# Using the Semantic Cache Server
+# Using Strata
+
+Strata is a Multi-Tier Semantic LLM Gateway & Fault-Tolerant Proxy. For OpenAI-compatible
+clients, use `POST /v1/chat/completions` with a model, messages, and `stream: false`.
+Multi-message requests and requests supplying tools bypass semantic caching and use only
+full-request L1 exact hashes. See [README.md](README.md#openai-compatible-chat-gateway) for
+the request contract and provider limitations. The dashboard still uses `/api/query`.
 
 A practical, task-oriented guide to running and interacting with the app. For architecture and
 project layout, see [README.md](README.md).

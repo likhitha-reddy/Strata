@@ -20,3 +20,21 @@ jobs:
 
       - name: Lint
         run: ruff check .
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install gateway test dependencies
+        run: >-
+          pip install fastapi pydantic-settings structlog redis openai anthropic
+          tenacity prometheus-client prometheus-fastapi-instrumentator
+          pytest pytest-asyncio "fakeredis[lua]" httpx
+
+      - name: Test gateway and cache lifecycle
+        run: python -m pytest tests -q

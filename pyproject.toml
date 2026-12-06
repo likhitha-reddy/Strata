@@ -1,7 +1,7 @@
 [project]
-name = "semantic-cache-server"
+name = "strata"
 version = "0.1.0"
-description = "Semantic cache server: avoid redundant LLM calls via tiered exact + semantic-similarity caching, with pluggable vector store / embedding / LLM backends."
+description = "Strata: Multi-Tier Semantic LLM Gateway & Fault-Tolerant Proxy."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -28,15 +28,15 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "ruff",
+    "pytest",
+    "pytest-asyncio",
+    "fakeredis[lua]",
+    "httpx",
 ]
 
-# Config only -- doesn't declare pytest as an install dependency (the dev
-# extra above is trimmed since tests/ isn't part of this repo's public push).
-# Locally, pytest + fakeredis[lua] + httpx + pytest-asyncio (for tests/) and
-# locust (for scripts/locustfile.py) are still needed -- install them
-# manually if setting up a fresh venv; both dirs stay local-only, not pushed.
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: requires docker-compose services (redis/qdrant/postgres)",
     "pinecone_live: requires a real PINECONE_API_KEY, hits Pinecone cloud",
