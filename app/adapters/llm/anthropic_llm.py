@@ -36,6 +36,10 @@ class AnthropicLLMProvider(LLMProvider):
         )
 
     def validate_chat_request(self, request: ChatCompletionRequest) -> None:
+        if request.n != 1 or request.max_completion_tokens is not None:
+            raise UnsupportedChatRequest(
+                "Anthropic chat supports n=1 and max_tokens, not max_completion_tokens"
+            )
         if "tools" in request.model_fields_set:
             raise UnsupportedChatRequest("Use LLM_PROVIDER=openai for OpenAI tool requests")
         unsupported = set(request.model_extra or {}) - {
@@ -62,6 +66,8 @@ class AnthropicLLMProvider(LLMProvider):
         body = request.model_dump(mode="json", exclude_unset=True)
         messages = body.pop("messages")
         body.pop("stream", None)
+        body.pop("n", None)
+        body.pop("max_completion_tokens", None)
         body.setdefault("max_tokens", self._max_tokens)
         body["system"] = "\n\n".join(
             message["content"] for message in messages if message["role"] == "system"

@@ -1,7 +1,14 @@
+import re
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class TenantRateLimits(BaseModel):
+    requests_per_minute: int = Field(gt=0, le=2**31 - 1, strict=True)
+    tokens_per_minute: int = Field(gt=0, le=2**31 - 1, strict=True)
 
 
 class Settings(BaseSettings):
@@ -60,7 +67,30 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.2"
 
     # --- rate limiting ---
-    rate_limit_requests_per_minute: int = 120
+    rate_limit_requests_per_minute: int = Field(default=120, gt=0, le=2**31 - 1)
+    rate_limit_tokens_per_minute: int = Field(default=60000, gt=0, le=2**31 - 1)
+    rate_limit_default_max_tokens: int = Field(default=1024, gt=0, le=2**31 - 1)
+    tenant_api_key_hashes: dict[str, str] = Field(default_factory=dict)
+    tenant_rate_limits: dict[str, TenantRateLimits] = Field(default_factory=dict)
+
+    @field_validator("tenant_api_key_hashes")
+    @classmethod
+    def validate_api_key_hashes(cls, value: dict[str, str]) -> dict[str, str]:
+        for key_hash, tenant in value.items():
+            if re.fullmatch(r"[0-9a-f]{64}", key_hash) is None:
+                raise ValueError("TENANT_API_KEY_HASHES keys must be lowercase SHA-256 hex digests")
+            if tenant == "public" or re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tenant) is None:
+                raise ValueError("API keys require a non-public tenant ID of 1-64 safe characters")
+        return value
+
+    @field_validator("tenant_rate_limits")
+    @classmethod
+    def validate_tenant_limits(
+        cls, value: dict[str, TenantRateLimits]
+    ) -> dict[str, TenantRateLimits]:
+        if any(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tenant) is None for tenant in value):
+            raise ValueError("Tenant IDs must contain 1-64 letters, digits, dots, underscores or hyphens")
+        return value
 
     # --- app ---
     app_name: str = "Strata"

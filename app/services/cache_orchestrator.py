@@ -13,6 +13,7 @@ from app.core.models import CacheHitType, ChatCompletionRequest, QueryResponse
 from app.core.normalization import digest, normalize
 from app.core.pricing import estimate_cost_usd
 from app.core.resilience import call_embedding_resilient
+from app.core.tenancy import tenant_request
 from app.services.coalescer import Coalescer
 from app.services.stats_service import StatsService
 
@@ -93,6 +94,12 @@ class CacheOrchestrator:
             scope = {key: value for key, value in body.items() if key != "messages"}
             semantic_scope = digest(json.dumps(scope, sort_keys=True, separators=(",", ":")))
         l1_key = f"{L1_KEY_PREFIX}{query_digest}"
+        accounting = tenant_request.get()
+        if accounting is not None and accounting.tenant_id != "public":
+            tenant_scope = digest(accounting.tenant_id)
+            query_digest = digest(f"tenant:{tenant_scope}:{query_digest}")
+            l1_key = f"{L1_KEY_PREFIX}{query_digest}"
+            semantic_scope = digest(f"tenant:{tenant_scope}:{semantic_scope}")
 
         cached_raw = await self._redis.get(l1_key)
         if cached_raw is not None:
@@ -119,6 +126,7 @@ class CacheOrchestrator:
                     "input_tokens": best.metadata.get("input_tokens", 0),
                     "output_tokens": best.metadata.get("output_tokens", 0),
                     "provider": best.metadata.get("provider", "unknown"),
+                    "tokens_known": best.metadata.get("tokens_known", False),
                 }
                 if chat_request is not None:
                     payload["completion"] = best.metadata["completion"]
@@ -164,6 +172,9 @@ class CacheOrchestrator:
             token = await self._coalescer.try_become_leader(query_digest)
 
         try:
+            accounting = tenant_request.get()
+            if accounting is not None:
+                accounting.tokens_used = None
             if chat_request is None:
                 llm_response = await self._llm.generate_resilient(query)
                 payload = {
@@ -171,6 +182,9 @@ class CacheOrchestrator:
                     "model": llm_response.model,
                     "input_tokens": llm_response.input_tokens or 0,
                     "output_tokens": llm_response.output_tokens or 0,
+                    "tokens_known": (
+                        llm_response.input_tokens is not None and llm_response.output_tokens is not None
+                    ),
                 }
             else:
                 completion = await self._llm.chat_resilient(chat_request)
@@ -181,8 +195,10 @@ class CacheOrchestrator:
                     "input_tokens": usage.prompt_tokens if usage else 0,
                     "output_tokens": usage.completion_tokens if usage else 0,
                     "completion": completion.model_dump_json(),
+                    "tokens_known": usage is not None,
                 }
 
+            self._record_token_usage(payload)
             payload["provider"] = active_provider.get()
             await self._redis.set(l1_key, json.dumps(payload), ex=self._l1_ttl_seconds)
             if embedding is not None:
@@ -223,6 +239,7 @@ class CacheOrchestrator:
     ) -> tuple[QueryResponse, dict]:
         latency_ms = (time.perf_counter() - start) * 1000
         active_provider.set(payload.get("provider", "unknown"))
+        self._record_token_usage(payload)
         cost_saved_usd = 0.0
         if cache_hit in ("exact", "semantic"):
             cost_saved_usd = estimate_cost_usd(
@@ -255,3 +272,12 @@ class CacheOrchestrator:
             source=source,
             cost_saved_usd=cost_saved_usd,
         ), payload
+
+    @staticmethod
+    def _record_token_usage(payload: dict) -> None:
+        accounting = tenant_request.get()
+        if accounting is not None:
+            accounting.tokens_used = (
+                payload["input_tokens"] + payload["output_tokens"]
+                if payload.get("tokens_known", False) else None
+            )

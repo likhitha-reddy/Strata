@@ -26,15 +26,22 @@ def _get_adapter(provider: str, settings: Settings) -> LLMProvider:
     if provider == "anthropic":
         from app.adapters.llm.anthropic_llm import AnthropicLLMProvider
 
-        return AnthropicLLMProvider(settings.anthropic_api_key, settings.anthropic_model)
+        return AnthropicLLMProvider(
+            settings.anthropic_api_key, settings.anthropic_model,
+            max_tokens=settings.rate_limit_default_max_tokens,
+        )
     if provider == "openai":
         from app.adapters.llm.openai_llm import OpenAILLMProvider
 
         return OpenAILLMProvider(
-            settings.openai_api_key, settings.openai_llm_model, settings.openai_base_url
+            settings.openai_api_key, settings.openai_llm_model, settings.openai_base_url,
+            max_tokens=settings.rate_limit_default_max_tokens,
         )
     if provider == "ollama":
         from app.adapters.llm.ollama_llm import OllamaAdapter
 
-        return OllamaAdapter(settings.ollama_base_url, settings.ollama_model)
+        return OllamaAdapter(
+            settings.ollama_base_url, settings.ollama_model,
+            max_tokens=settings.rate_limit_default_max_tokens,
+        )
     raise ValueError(f"Unknown LLM provider: {provider}")

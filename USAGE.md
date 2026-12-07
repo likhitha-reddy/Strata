@@ -6,6 +6,15 @@ Multi-message requests and requests supplying tools bypass semantic caching and 
 full-request L1 exact hashes. See [README.md](README.md#openai-compatible-chat-gateway) for
 the request contract and provider limitations. The dashboard still uses `/api/query`.
 
+Query/chat clients can supply `Authorization: Bearer <api_key>` for a configured tenant.
+Without a header, all callers share the `public` RPM/TPM token buckets; changing IP does not
+reset the budget. Configure `TENANT_API_KEY_HASHES`, `TENANT_RATE_LIMITS`, and
+`RATE_LIMIT_TOKENS_PER_MINUTE` as described in the
+[tenant rate-limit guide](README.md#tenant-authentication-and-distributed-rate-limits).
+Inspect `X-RateLimit-Remaining` (requests) and `X-RateLimit-Remaining-Tokens` (tokens);
+HTTP 429 includes `Retry-After`. Requests without an explicit output cap now use
+`RATE_LIMIT_DEFAULT_MAX_TOKENS` (1024 by default), with actual token usage reconciled afterward.
+
 A practical, task-oriented guide to running and interacting with the app. For architecture and
 project layout, see [README.md](README.md).
 

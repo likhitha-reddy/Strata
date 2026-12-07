@@ -3,7 +3,7 @@ import uuid
 from typing import Literal
 
 from openai.types.chat import ChatCompletion
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 CacheHitType = Literal["exact", "semantic", "none"]
 
@@ -37,6 +37,15 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     stream: Literal[False] = False
     tools: list[dict[str, JsonValue]] | None = None
+    max_tokens: int | None = Field(default=None, gt=0, le=2**31 - 1, strict=True)
+    max_completion_tokens: int | None = Field(default=None, gt=0, le=2**31 - 1, strict=True)
+    n: int = Field(default=1, gt=0, le=128, strict=True)
+
+    @model_validator(mode="after")
+    def validate_output_budget(self) -> "ChatCompletionRequest":
+        if self.max_tokens is not None and self.max_completion_tokens is not None:
+            raise ValueError("Specify max_tokens or max_completion_tokens, not both")
+        return self
 
     @property
     def semantic_query(self) -> str | None:

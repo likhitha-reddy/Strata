@@ -49,7 +49,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         poll_interval_ms=settings.coalesce_poll_interval_ms,
         wait_timeout_seconds=settings.coalesce_wait_timeout_seconds,
     )
-    rate_limiter = RateLimiter(redis, settings.rate_limit_requests_per_minute)
+    rate_limiter = RateLimiter(
+        redis, settings.rate_limit_requests_per_minute, settings.rate_limit_tokens_per_minute
+    )
     ttl_pruner = TtlPruner(
         redis,
         vector_store,

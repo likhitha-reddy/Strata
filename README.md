@@ -82,6 +82,63 @@ and `stop`; unsupported options or tools return HTTP 400 rather than being silen
 
 Run regression tests with `python -m pytest tests` after installing `.[dev]`.
 
+## Tenant authentication and distributed rate limits
+
+Both query endpoints use atomic Redis token buckets for **Requests-Per-Minute (RPM)**
+and **Tokens-Per-Minute (TPM)**. Each tenant starts with a full one-minute burst capacity;
+both balances refill continuously at their configured per-minute rates. One Lua script
+checks and reserves both balances together using Redis `TIME` and `EVALSHA`, so concurrent
+workers cannot overspend either budget. Rejected requests spend neither balance. Script
+cache misses reload the script; Redis failures return HTTP 503 instead of bypassing limits.
+Idle buckets expire automatically, with longer retention when token debt needs time to refill.
+
+Configure the shared defaults and optional tenant-specific overrides:
+
+```dotenv
+RATE_LIMIT_REQUESTS_PER_MINUTE=120
+RATE_LIMIT_TOKENS_PER_MINUTE=60000
+RATE_LIMIT_DEFAULT_MAX_TOKENS=1024
+TENANT_RATE_LIMITS={"team-a":{"requests_per_minute":240,"tokens_per_minute":120000}}
+```
+
+Set `TENANT_API_KEY_HASHES` to a JSON map from lowercase SHA-256 API-key hex digests to
+tenant IDs, for example `{"<replace-with-64-character-sha256-hex>":"team-a"}`. Replace the
+placeholder before starting the server. Generate high-entropy client keys, store them
+securely outside the repository, and distribute them only to their intended clients.
+Strata stores no raw tenant API keys in Redis, logs, or configuration; clients send them as:
+
+```http
+Authorization: Bearer <api_key>
+```
+
+Configured keys identify a tenant; multiple keys mapped to the same tenant share its budgets.
+Unknown or malformed credentials return HTTP 401 with `WWW-Authenticate: Bearer`, without
+falling back to anonymous access. If the header is omitted, requests from **all IPs** share
+the `public` tenant's budget. This replaces the old per-IP limiter. Authenticated tenants'
+L1 keys, coalescing locks, and L2 semantic scope are isolated from each other and from public
+requests. Authentication here covers `/api/query` and `/v1/chat/completions`, not operator
+dashboard, stats, or admin access; protect those existing surfaces separately in deployments.
+
+Before admission, TPM reserves an input estimate plus the maximum output allowance.
+Text input is estimated using UTF-8 byte length (chat includes message/tool JSON), not a
+model-specific tokenizer. Chat output uses `max_tokens` or `max_completion_tokens`, multiplied
+by `n`; if neither is supplied, Strata forwards the configured default bound. Legacy provider
+generation uses the same default bound. These caps intentionally prevent unbounded output
+from bypassing reservations. After generation or a cache hit, reported input/output usage
+reconciles the reservation atomically and idempotently. Missing usage keeps the full reservation.
+Failed upstream attempts without known usage conservatively keep their reservation too.
+Cached and coalesced responses each count as a gateway request and charge their delivered usage.
+Multimodal and model-specific input counts can exceed the estimate: extra reported usage is
+debited as token debt, blocking subsequent requests until refill. Exact pre-admission token
+counts require provider-specific tokenization; this implementation does not claim them.
+
+Successful responses include `X-RateLimit-Limit` and `X-RateLimit-Remaining` for RPM, plus
+`X-RateLimit-Limit-Tokens` and `X-RateLimit-Remaining-Tokens` for TPM. Exhaustion returns
+HTTP **429** with the remaining balances and `Retry-After` in whole seconds, calculated from
+the slowest depleted bucket. A request whose reservation exceeds the tenant's total TPM
+capacity also returns 429 with an explanation; reduce its input or output allowance rather
+than retrying the unchanged request.
+
 ## Resilient fallback routing
 
 Configure a primary provider and an optional fallback:
@@ -173,7 +230,7 @@ Production-hardening pieces are in too:
 - **L2 staleness pruning** — Redis `cache:valid:{id}` keys are the source of truth for whether a
   semantic-match entry is still fresh; a background `TtlPruner` sweeps stale entries out of the
   vector store.
-- **Rate limiting** — Redis fixed-window counter per client IP.
+- **Rate limiting** — atomic Redis RPM/TPM token buckets per authenticated tenant or shared public tier.
 - **Prometheus metrics** at `/metrics` (HTTP-level via `prometheus-fastapi-instrumentator` + custom
   business counters for cache hit types, LLM calls, and estimated cost saved).
 
