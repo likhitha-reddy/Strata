@@ -283,8 +283,7 @@ def test_http_contract_and_existing_dashboard():
         assert completion["usage"]["total_tokens"] == 6
         for body in [
             {"model": "test-model", "messages": [], "stream": False},
-            {"model": "test-model", "messages": [{"role": "user", "content": "Hi"}],
-             "stream": True},
+            {"model": "test-model", "messages": [{"role": "invalid", "content": "Hi"}]},
         ]:
             assert client.post("/v1/chat/completions", json=body).status_code == 422
         dashboard = client.get("/dashboard")

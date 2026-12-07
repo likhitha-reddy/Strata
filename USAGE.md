@@ -1,7 +1,8 @@
 # Using Strata
 
 Strata is a Multi-Tier Semantic LLM Gateway & Fault-Tolerant Proxy. For OpenAI-compatible
-clients, use `POST /v1/chat/completions` with a model, messages, and `stream: false`.
+clients, use `POST /v1/chat/completions` with a model and messages. Use `stream: false`
+for JSON or `stream: true` for SSE chunks ending with `data: [DONE]`.
 Multi-message requests and requests supplying tools bypass semantic caching and use only
 full-request L1 exact hashes. See [README.md](README.md#openai-compatible-chat-gateway) for
 the request contract and provider limitations. The dashboard still uses `/api/query`.
@@ -14,6 +15,18 @@ reset the budget. Configure `TENANT_API_KEY_HASHES`, `TENANT_RATE_LIMITS`, and
 Inspect `X-RateLimit-Remaining` (requests) and `X-RateLimit-Remaining-Tokens` (tokens);
 HTTP 429 includes `Retry-After`. Requests without an explicit output cap now use
 `RATE_LIMIT_DEFAULT_MAX_TOKENS` (1024 by default), with actual token usage reconciled afterward.
+
+For RAG, upload `{"collection":"manual","chunks":["First document chunk","Second chunk"]}`
+to `POST /v1/rag/ingest`, then send `X-Strata-Collection: manual` on chat requests.
+Use the same tenant key for both operations. Strata retrieves the top three chunks and injects
+reference context into the system prompt. See [RAG collections](README.md#rag-collections).
+
+Streaming responses forward live upstream chunks on misses and replay cached answers on hits.
+Read `X-Strata-Cache-Status` (`L1-HIT`, `L2-HIT`, `MISS`), `X-Strata-Latency-Ms`, and
+`X-Strata-Provider`. Request `stream_options: {"include_usage": true}` for the final usage chunk.
+Usage is reconciled after streaming; quota headers are the initial reservation snapshot.
+Disconnected/incomplete answers are not cached, and mid-stream failures must be handled as
+SSE error frames or transport aborts. See [streaming details](README.md#sse-streaming-and-cache-headers).
 
 A practical, task-oriented guide to running and interacting with the app. For architecture and
 project layout, see [README.md](README.md).

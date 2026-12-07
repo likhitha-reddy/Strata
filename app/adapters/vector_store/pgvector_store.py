@@ -73,7 +73,11 @@ class PgVectorStore(VectorStoreAdapter):
             )
             await conn.commit()
 
-    async def upsert(self, id: str, embedding: list[float], metadata: dict) -> None:
+    async def upsert(
+        self, id: str, embedding: list[float], metadata: dict, namespace: str | None = None
+    ) -> None:
+        if namespace is not None:
+            metadata = {**metadata, "strata_namespace": namespace}
         created_at = metadata.get("created_at", time.time())
         async with self._pool.connection() as conn:
             await conn.execute(
@@ -89,16 +93,19 @@ class PgVectorStore(VectorStoreAdapter):
             )
             await conn.commit()
 
-    async def query(self, embedding: list[float], top_k: int = 3) -> list[VectorMatch]:
+    async def query(
+        self, embedding: list[float], top_k: int = 3, namespace: str | None = None
+    ) -> list[VectorMatch]:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 f"""
                 SELECT id, metadata, 1 - (embedding <=> %s::vector) AS similarity
                 FROM {self._table_name}
+                WHERE COALESCE(metadata->>'strata_namespace', '') = %s
                 ORDER BY embedding <=> %s::vector
                 LIMIT %s
                 """,
-                (embedding, embedding, top_k),
+                (embedding, namespace or "", embedding, top_k),
             )
             rows = await cur.fetchall()
         return [
@@ -106,7 +113,7 @@ class PgVectorStore(VectorStoreAdapter):
             for id_, metadata, similarity in rows
         ]
 
-    async def delete_batch(self, ids: list[str]) -> None:
+    async def delete_batch(self, ids: list[str], namespace: str | None = None) -> None:
         if not ids:
             return
         async with self._pool.connection() as conn:
@@ -118,7 +125,8 @@ class PgVectorStore(VectorStoreAdapter):
     async def delete_older_than(self, cutoff: datetime) -> int:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                f"DELETE FROM {self._table_name} WHERE created_at < %s", (cutoff.timestamp(),)
+                f"""DELETE FROM {self._table_name} WHERE created_at < %s
+                AND COALESCE(metadata->>'strata_namespace', '') = ''""", (cutoff.timestamp(),)
             )
             deleted = cur.rowcount
             await conn.commit()

@@ -4,6 +4,7 @@ from datetime import datetime
 import chromadb
 
 from app.adapters.vector_store.base import VectorMatch, VectorStoreAdapter
+from app.core.normalization import digest
 
 
 class ChromaVectorStore(VectorStoreAdapter):
@@ -25,20 +26,35 @@ class ChromaVectorStore(VectorStoreAdapter):
 
         self._collection = await asyncio.to_thread(_ensure)
 
-    async def upsert(self, id: str, embedding: list[float], metadata: dict) -> None:
+    async def _get_collection(self, namespace: str | None):
+        if namespace is None:
+            return self._collection
+        return await asyncio.to_thread(
+            self._client.get_or_create_collection,
+            name=f"strata-rag-{digest(f'{self._collection_name}:{namespace}')[:40]}",
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    async def upsert(
+        self, id: str, embedding: list[float], metadata: dict, namespace: str | None = None
+    ) -> None:
+        collection = await self._get_collection(namespace)
         await asyncio.to_thread(
-            self._collection.upsert,
+            collection.upsert,
             ids=[id],
             embeddings=[embedding],
             metadatas=[metadata],
         )
 
-    async def query(self, embedding: list[float], top_k: int = 3) -> list[VectorMatch]:
-        if await asyncio.to_thread(self._collection.count) == 0:
+    async def query(
+        self, embedding: list[float], top_k: int = 3, namespace: str | None = None
+    ) -> list[VectorMatch]:
+        collection = await self._get_collection(namespace)
+        if await asyncio.to_thread(collection.count) == 0:
             return []
 
         result = await asyncio.to_thread(
-            self._collection.query,
+            collection.query,
             query_embeddings=[embedding],
             n_results=top_k,
             include=["metadatas", "distances"],
@@ -52,10 +68,11 @@ class ChromaVectorStore(VectorStoreAdapter):
             matches.append(VectorMatch(id=id_, score=similarity, metadata=metadata or {}))
         return matches
 
-    async def delete_batch(self, ids: list[str]) -> None:
+    async def delete_batch(self, ids: list[str], namespace: str | None = None) -> None:
         if not ids:
             return
-        await asyncio.to_thread(self._collection.delete, ids=ids)
+        collection = await self._get_collection(namespace)
+        await asyncio.to_thread(collection.delete, ids=ids)
 
     async def delete_older_than(self, cutoff: datetime) -> int:
         cutoff_ts = cutoff.timestamp()

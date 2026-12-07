@@ -1,11 +1,12 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from typing import TypeVar
 
 from anthropic import APIStatusError as AnthropicAPIStatusError
 from openai import APIStatusError
-from openai.types.chat import ChatCompletion
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-from app.adapters.llm.base import LLMProvider, LLMResponse, active_provider
+from app.adapters.llm.base import LLMProvider, LLMResponse, active_provider, open_chat_stream
 from app.core.circuit_breaker import AsyncCircuitBreaker, CircuitBreakerOpenError
 from app.core.logging_config import get_logger
 from app.core.models import ChatCompletionRequest
@@ -81,3 +82,26 @@ class FallbackRouter(LLMProvider):
             return await self.fallback.chat(fallback_request)
 
         return await self._route(lambda: self.primary.chat(request), fallback_call)
+
+    async def stream(
+        self, request: ChatCompletionRequest
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        self.validate_chat_request(request)
+        fallback_request = (
+            request.model_copy(update={"model": self._fallback_model})
+            if self._fallback_model is not None else request
+        )
+
+        async def fallback_call():
+            assert self.fallback is not None
+            self.fallback.validate_chat_request(fallback_request)
+            return await open_chat_stream(lambda: self.fallback.stream(fallback_request))
+
+        first, stream = await self._route(
+            lambda: open_chat_stream(lambda: self.primary.stream(request)), fallback_call
+        )
+        # Once a chunk has been emitted, switching providers would splice different answers.
+        async with aclosing(stream):
+            yield first
+            async for chunk in stream:
+                yield chunk

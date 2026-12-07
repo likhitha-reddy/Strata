@@ -1,7 +1,8 @@
 import time
+from collections.abc import AsyncGenerator
 
-from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletion
+from openai import AsyncOpenAI, AsyncStream
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
 from app.adapters.llm.base import LLMProvider, LLMResponse
 from app.core.models import ChatCompletionRequest
@@ -60,3 +61,17 @@ class OpenAILLMProvider(LLMProvider):
             body=request.model_dump(mode="json", exclude_unset=True),
             cast_to=ChatCompletion,
         )
+
+    async def stream(
+        self, request: ChatCompletionRequest
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        body = request.model_dump(mode="json", exclude_unset=True)
+        body["stream"] = True
+        body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
+        stream = await self._client.post(
+            "/chat/completions", body=body, cast_to=ChatCompletionChunk,
+            stream=True, stream_cls=AsyncStream[ChatCompletionChunk],
+        )
+        async with stream:
+            async for chunk in stream:
+                yield chunk

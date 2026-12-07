@@ -8,7 +8,12 @@ from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.core.logging_config import get_logger
-from app.core.models import ChatCompletionRequest, QueryRequest
+from app.core.models import (
+    ChatCompletionRequest,
+    QueryRequest,
+    RagIngestRequest,
+    estimate_chat_input_tokens,
+)
 from app.core.tenancy import TenantRequest, tenant_request
 from app.services.cache_orchestrator import CacheOrchestrator
 from app.services.rate_limiter import RateLimiter
@@ -56,14 +61,13 @@ async def enforce_rate_limit(
         if request.url.path == "/api/query":
             body = QueryRequest.model_validate(data)
             token_cost = len(body.query.encode("utf-8")) + settings.rate_limit_default_max_tokens
+        elif request.url.path == "/v1/rag/ingest":
+            ingest = RagIngestRequest.model_validate(data)
+            token_cost = sum(len(chunk.encode("utf-8")) for chunk in ingest.chunks)
         else:
             chat = ChatCompletionRequest.model_validate(data)
             output = chat.max_completion_tokens or chat.max_tokens or settings.rate_limit_default_max_tokens
-            prompt = {
-                "messages": [message.model_dump(mode="json", exclude_unset=True) for message in chat.messages],
-                "tools": chat.tools,
-            }
-            token_cost = len(json.dumps(prompt, ensure_ascii=False).encode("utf-8")) + output * chat.n
+            token_cost = estimate_chat_input_tokens(chat) + output * chat.n
     except ValidationError as exc:
         errors = [{**error, "loc": ("body", *error["loc"])} for error in exc.errors()]
         raise RequestValidationError(errors, body=data) from exc
@@ -99,3 +103,13 @@ async def settle_rate_limit(request: Request, response: Response) -> None:
     accounting: TenantRequest = request.state.rate_limit_accounting
     response.headers.update(await limiter.settle(reservation, accounting.tokens_used))
     request.state.rate_limit_settled = True
+
+
+async def reserve_rag_tokens(request: Request, response: Response, additional_tokens: int) -> None:
+    reservation = getattr(request.state, "rate_limit_reservation", None)
+    if reservation is None or additional_tokens == 0:
+        return
+    limiter: RateLimiter = request.app.state.rate_limiter
+    updated = await limiter.extend(reservation, additional_tokens)
+    request.state.rate_limit_reservation = updated
+    response.headers.update(updated.headers())

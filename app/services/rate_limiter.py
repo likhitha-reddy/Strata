@@ -35,6 +35,17 @@ if operation == 'settle' then
         tokens = math.min(tpm, tokens + tonumber(reserved) - cost)
         redis.call('HDEL', key, reservation)
     end
+elseif operation == 'extend' then
+    local reserved = redis.call('HGET', key, reservation)
+    if not reserved then
+        return {-1, math.floor(math.max(0, requests)), math.floor(math.max(0, tokens)), 0}
+    elseif tokens >= cost and tonumber(reserved) + cost <= tpm then
+        tokens = tokens - cost
+        redis.call('HSET', key, reservation, tonumber(reserved) + cost)
+    else
+        allowed = 0
+        retry_after = math.max(0, (cost - tokens) * 60 / tpm)
+    end
 elseif requests >= 1 and tokens >= cost then
     requests = requests - 1
     tokens = tokens - cost
@@ -147,3 +158,25 @@ class RateLimiter:
         return RateLimitReservation(
             reservation.tenant, reservation.id, cost, reservation.limits, requests, tokens
         ).headers()
+
+    async def extend(
+        self, reservation: RateLimitReservation, additional_tokens: int
+    ) -> RateLimitReservation:
+        if not 0 <= additional_tokens <= 2**53 - 1:
+            raise ValueError("Additional tokens must be non-negative and exactly representable")
+        allowed, requests, tokens, retry_after = await self._run(
+            reservation.tenant, reservation.limits, additional_tokens, reservation.id, "extend"
+        )
+        if allowed == -1:
+            logger.error("rate_limit_reservation_expired")
+            raise HTTPException(status_code=503, detail="Rate limit reservation expired")
+        updated = RateLimitReservation(
+            reservation.tenant, reservation.id, reservation.reserved_tokens + additional_tokens,
+            reservation.limits, requests, tokens,
+        )
+        if not allowed:
+            headers = updated.headers()
+            headers["Retry-After"] = str(max(1, retry_after))
+            logger.warning("rag_token_budget_exhausted", tenant=reservation.tenant)
+            raise HTTPException(status_code=429, detail="RAG context exceeds token budget", headers=headers)
+        return updated

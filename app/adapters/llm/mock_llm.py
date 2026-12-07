@@ -2,10 +2,12 @@ import asyncio
 import hashlib
 import json
 import time
+from collections.abc import AsyncGenerator
 
-from openai.types.chat import ChatCompletion
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
 from app.adapters.llm.base import LLMProvider, LLMResponse
+from app.core.chat_stream import replay_completion
 from app.core.models import ChatCompletionRequest, make_chat_completion
 
 
@@ -48,6 +50,18 @@ class MockLLMProvider(LLMProvider):
         response = await self.generate(
             json.dumps(request.model_dump(mode="json", exclude_unset=True), sort_keys=True)
         )
-        return make_chat_completion(
-            request.model, response.text, response.input_tokens or 0, response.output_tokens or 0
+        completion = make_chat_completion(
+            request.model, response.text, response.input_tokens or 0,
+            (response.output_tokens or 0) * request.n,
         )
+        completion.choices = [
+            completion.choices[0].model_copy(update={"index": index}) for index in range(request.n)
+        ]
+        return completion
+
+    async def stream(
+        self, request: ChatCompletionRequest
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        completion = await self.chat(request)
+        async for chunk in replay_completion(completion):
+            yield chunk

@@ -41,24 +41,33 @@ class PineconeVectorStore(VectorStoreAdapter):
 
         self._index = await asyncio.to_thread(_ensure)
 
-    async def upsert(self, id: str, embedding: list[float], metadata: dict) -> None:
+    async def upsert(
+        self, id: str, embedding: list[float], metadata: dict, namespace: str | None = None
+    ) -> None:
         await asyncio.to_thread(
-            self._index.upsert, vectors=[{"id": id, "values": embedding, "metadata": metadata}]
+            self._index.upsert, vectors=[{"id": id, "values": embedding, "metadata": metadata}],
+            **({"namespace": namespace} if namespace is not None else {}),
         )
 
-    async def query(self, embedding: list[float], top_k: int = 3) -> list[VectorMatch]:
+    async def query(
+        self, embedding: list[float], top_k: int = 3, namespace: str | None = None
+    ) -> list[VectorMatch]:
         result = await asyncio.to_thread(
-            self._index.query, vector=embedding, top_k=top_k, include_metadata=True
+            self._index.query, vector=embedding, top_k=top_k, include_metadata=True,
+            **({"namespace": namespace} if namespace is not None else {}),
         )
         return [
             VectorMatch(id=match.id, score=match.score, metadata=dict(match.metadata or {}))
             for match in result.matches
         ]
 
-    async def delete_batch(self, ids: list[str]) -> None:
+    async def delete_batch(self, ids: list[str], namespace: str | None = None) -> None:
         if not ids:
             return
-        await asyncio.to_thread(self._index.delete, ids=ids)
+        await asyncio.to_thread(
+            self._index.delete, ids=ids,
+            **({"namespace": namespace} if namespace is not None else {}),
+        )
 
     async def delete_older_than(self, cutoff: datetime) -> int:
         # Serverless indexes have limited filtered-delete support -- skip the

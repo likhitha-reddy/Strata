@@ -35,6 +35,7 @@ jobs:
           pip install fastapi pydantic-settings structlog redis openai anthropic
           tenacity prometheus-client prometheus-fastapi-instrumentator
           pytest pytest-asyncio "fakeredis[lua]" httpx
+          chromadb qdrant-client "pinecone==9.1.0" "psycopg[binary,pool]" pgvector
 
       - name: Test gateway and cache lifecycle
         run: python -m pytest tests -q

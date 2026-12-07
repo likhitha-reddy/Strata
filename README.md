@@ -21,7 +21,7 @@ has a reusable answer. This can reduce API costs and response times for repeated
   identical misses are coalesced, while retries and a circuit breaker help handle provider
   failures. An optional fallback router switches to a local Ollama model or mock provider
   when the primary circuit is open or retries exhaust on HTTP 429/5xx.
-- **Work with existing clients:** `/v1/chat/completions` supports non-streaming
+- **Work with existing clients:** `/v1/chat/completions` supports JSON and SSE streaming
   OpenAI-compatible requests, while `/api/query` provides the simple query API.
 - **Show the results:** the built-in `/dashboard` displays cache hits, latency, and estimated
   cost savings; `/metrics` exposes Prometheus metrics.
@@ -52,7 +52,7 @@ semantically similar prior questions, not just identical ones.
 
 ## OpenAI-compatible chat gateway
 
-`POST /v1/chat/completions` accepts non-streaming OpenAI chat requests:
+`POST /v1/chat/completions` accepts OpenAI chat requests, with JSON responses by default:
 
 ```json
 {
@@ -76,11 +76,98 @@ generation options; chat and legacy query caches are isolated. Single text user 
 may use L2, but only entries with the same model and options can match.
 
 `/api/query` and `/dashboard` retain their existing behavior and response contracts.
-Streaming (`stream: true`) is not supported and returns a validation error. The Anthropic
-adapter supports text system/user/assistant chat plus `max_tokens`, `temperature`, `top_p`,
+Set `stream: true` for OpenAI-compatible SSE events instead. The Anthropic adapter supports
+text system/user/assistant chat plus `max_tokens`, `temperature`, `top_p`,
 and `stop`; unsupported options or tools return HTTP 400 rather than being silently dropped.
 
 Run regression tests with `python -m pytest tests` after installing `.[dev]`.
+
+## RAG collections
+
+Upload pre-chunked text through `POST /v1/rag/ingest`:
+
+```json
+{
+  "collection": "product-manual",
+  "chunks": [
+    "Strata uses Redis for its exact-match cache.",
+    "Semantic caching uses the configured vector store."
+  ]
+}
+```
+
+The endpoint returns HTTP 201 with `collection`, `ingested`, and generated document `ids`.
+It accepts 1-100 non-blank chunks, each up to 16,000 characters. Collection names must start
+with a letter or digit and contain at most 64 letters, digits, dots, underscores, or hyphens.
+Use the same tenant bearer key when ingesting and querying; collections are tenant-scoped,
+with separate public collections for anonymous requests. Ingestion uses RPM/TPM admission
+and charges the UTF-8 input estimate because the embedding adapter does not report token usage.
+Failed writes attempt to remove the batch's newly generated IDs and return an error, not a
+success count. This is best-effort rollback, not a cross-database transaction.
+
+Add `X-Strata-Collection: product-manual` to a chat request. Strata embeds the **latest user
+text message**, retrieves the top three chunks from that collection, and adds reference
+material to the existing system prompt (or creates one). Existing messages and instructions
+are preserved. Retrieved text is explicitly framed as untrusted reference data, not instructions;
+this framing is not a guarantee against prompt injection.
+Missing/empty collections return 404; incompatible message content returns 422. Collection
+changes detected during retrieval return 409 with `Retry-After: 1`.
+
+RAG document storage is separate from answer-cache storage: Chroma uses dedicated collections,
+Pinecone native namespaces, and Qdrant/pgvector server-side namespace filters. Cache pruning
+does not remove documents. Ingestion advances a collection revision; both the revision and
+retrieved context fingerprint participate in answer-cache identity, so updated documents
+cannot reuse an old collection answer.
+
+The additional retrieved context must fit the tenant's token reservation **before** the LLM
+is called. Multi-turn/tool-bearing requests still bypass L2 **answer caching**, but continue
+to perform document retrieval. Single-turn requests remain eligible for semantic answer caching
+within the same tenant, model/options, collection revision, and retrieved context.
+
+## SSE streaming and cache headers
+
+Request streaming with:
+
+```json
+{
+  "model": "gpt-4o-mini",
+  "messages": [{"role": "user", "content": "Explain Strata briefly."}],
+  "stream": true,
+  "stream_options": {"include_usage": true}
+}
+```
+
+Responses use `Content-Type: text/event-stream`, OpenAI `chat.completion.chunk` payloads in
+`data: {...}` frames, and a final `data: [DONE]` frame. OpenAI-compatible providers (including
+Ollama) stream upstream chunks directly; Anthropic text events are translated to OpenAI chunks.
+The mock provider simulates streaming. Cache hits replay the stored answer in paced word groups,
+including role, finish reason, tool calls, and optional usage.
+Log probabilities and provider fingerprint/service-tier metadata are also preserved.
+
+On a miss, chunks are forwarded as they arrive while the full completion is accumulated.
+Only complete choices are eligible for write-back. A tracked background task persists L1 and,
+for semantically eligible requests, L2; it is drained before the terminal frame and on application
+shutdown. Disconnected or incomplete streams never populate the cache with a partial answer.
+JSON and streaming variants share the same answer cache, independent of `stream_options`.
+Unrecognized vendor streaming fields are forwarded unchanged but bypass cache write-back
+(with a logged warning), rather than storing a lossy completion.
+Coalesced followers wait for their leader's completed answer and then replay it.
+
+Fallback is permitted while opening the upstream stream, before the first event. Once output
+starts, failures are surfaced as an SSE error frame (or transport abort), never by splicing in
+a different provider's answer. Clients must handle error frames as well as `[DONE]`.
+Quota reservations are held throughout streaming and reconciled at completion; streaming quota
+headers are the admission snapshot because HTTP headers cannot change after the stream starts.
+
+Gateway responses carry:
+
+| Header | Meaning |
+|---|---|
+| `X-Strata-Cache-Status` | `L1-HIT`, `L2-HIT`, or `MISS` (coalesced misses remain `MISS`) |
+| `X-Strata-Latency-Ms` | Lookup/completion latency for JSON; preparation/time-to-first-upstream-event for streams |
+| `X-Strata-Provider` | Provider that generated the answer, including cached answer provenance |
+
+The dashboard's `/api/query` response body remains unchanged.
 
 ## Tenant authentication and distributed rate limits
 
@@ -116,7 +203,7 @@ Unknown or malformed credentials return HTTP 401 with `WWW-Authenticate: Bearer`
 falling back to anonymous access. If the header is omitted, requests from **all IPs** share
 the `public` tenant's budget. This replaces the old per-IP limiter. Authenticated tenants'
 L1 keys, coalescing locks, and L2 semantic scope are isolated from each other and from public
-requests. Authentication here covers `/api/query` and `/v1/chat/completions`, not operator
+requests. Authentication here covers `/api/query`, `/v1/chat/completions`, and `/v1/rag/ingest`, not operator
 dashboard, stats, or admin access; protect those existing surfaces separately in deployments.
 
 Before admission, TPM reserves an input estimate plus the maximum output allowance.
@@ -338,9 +425,9 @@ app/
 ├── adapters/
 │   ├── vector_store/          # base.py (ABC) + chroma/qdrant/pinecone/pgvector + factory.py
 │   ├── embeddings/            # base.py (ABC) + local/openai + factory.py
-│   └── llm/                   # base.py (ABC) + mock/anthropic/openai + factory.py
+│   └── llm/                   # mock/anthropic/openai/ollama + fallback router + factory
 ├── core/                      # models, normalization, logging, resilience, circuit_breaker, pricing
-├── services/                  # cache_orchestrator, coalescer, rate_limiter, ttl_pruner, stats_service
+├── services/                  # cache_orchestrator, rag_service, coalescer, rate_limiter, TTL/stats
 ├── metrics/                   # prometheus_metrics.py
 └── static/                    # dashboard.html/js/css + vendored Chart.js
 docker/                        # Dockerfile, docker-compose.yml (redis + qdrant + postgres + app)
@@ -353,6 +440,8 @@ run.py                         # Windows+pgvector entrypoint (see note above)
 |---|---|
 | `GET /` | Redirects to `/dashboard` |
 | `POST /api/query` | The main endpoint — rate-limited |
+| `POST /v1/chat/completions` | OpenAI-compatible JSON/SSE chat; optional `X-Strata-Collection` RAG |
+| `POST /v1/rag/ingest` | Tenant-scoped text-chunk ingestion into a named RAG collection |
 | `GET /dashboard` | Live built-in stats dashboard |
 | `GET /docs` | Interactive Swagger UI (auto-generated by FastAPI; `/redoc` is the alternate read-only view) |
 | `GET /api/stats/summary`, `/top-queries`, `/latency-comparison` | Data backing the dashboard |
