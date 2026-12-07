@@ -33,9 +33,12 @@ async def _retrying_call(
 
 
 async def call_llm_resilient(
-    func: Callable[..., Awaitable[T]], *args: object, **kwargs: object
+    func: Callable[..., Awaitable[T]],
+    *args: object,
+    breaker: AsyncCircuitBreaker | None = None,
+    **kwargs: object,
 ) -> T:
-    return await llm_breaker.call(_retrying_call, func, *args, **kwargs)
+    return await (breaker or llm_breaker).call(_retrying_call, func, *args, **kwargs)
 
 
 async def call_embedding_resilient(

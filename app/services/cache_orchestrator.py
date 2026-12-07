@@ -6,13 +6,13 @@ from openai.types.chat import ChatCompletion
 from redis.asyncio import Redis
 
 from app.adapters.embeddings.base import EmbeddingProvider
-from app.adapters.llm.base import LLMProvider
+from app.adapters.llm.base import LLMProvider, active_provider
 from app.adapters.vector_store.base import VectorStoreAdapter
 from app.core.logging_config import get_logger
 from app.core.models import CacheHitType, ChatCompletionRequest, QueryResponse
 from app.core.normalization import digest, normalize
 from app.core.pricing import estimate_cost_usd
-from app.core.resilience import call_embedding_resilient, call_llm_resilient
+from app.core.resilience import call_embedding_resilient
 from app.services.coalescer import Coalescer
 from app.services.stats_service import StatsService
 
@@ -80,6 +80,7 @@ class CacheOrchestrator:
         self, query: str, chat_request: ChatCompletionRequest | None = None
     ) -> tuple[QueryResponse, dict]:
         start = time.perf_counter()
+        active_provider.set(self._llm.provider_name)
         normalized = normalize(query)
         semantic_scope = None
         allow_semantic = True
@@ -117,6 +118,7 @@ class CacheOrchestrator:
                     "model": best.metadata.get("model", "unknown"),
                     "input_tokens": best.metadata.get("input_tokens", 0),
                     "output_tokens": best.metadata.get("output_tokens", 0),
+                    "provider": best.metadata.get("provider", "unknown"),
                 }
                 if chat_request is not None:
                     payload["completion"] = best.metadata["completion"]
@@ -163,7 +165,7 @@ class CacheOrchestrator:
 
         try:
             if chat_request is None:
-                llm_response = await call_llm_resilient(self._llm.generate, query)
+                llm_response = await self._llm.generate_resilient(query)
                 payload = {
                     "answer": llm_response.text,
                     "model": llm_response.model,
@@ -171,7 +173,7 @@ class CacheOrchestrator:
                     "output_tokens": llm_response.output_tokens or 0,
                 }
             else:
-                completion = await call_llm_resilient(self._llm.chat, chat_request)
+                completion = await self._llm.chat_resilient(chat_request)
                 usage = completion.usage
                 payload = {
                     "answer": completion.choices[0].message.content or "",
@@ -181,6 +183,7 @@ class CacheOrchestrator:
                     "completion": completion.model_dump_json(),
                 }
 
+            payload["provider"] = active_provider.get()
             await self._redis.set(l1_key, json.dumps(payload), ex=self._l1_ttl_seconds)
             if embedding is not None:
                 entry_id = str(uuid.uuid4())
@@ -219,6 +222,7 @@ class CacheOrchestrator:
         payload: dict,
     ) -> tuple[QueryResponse, dict]:
         latency_ms = (time.perf_counter() - start) * 1000
+        active_provider.set(payload.get("provider", "unknown"))
         cost_saved_usd = 0.0
         if cache_hit in ("exact", "semantic"):
             cost_saved_usd = estimate_cost_usd(

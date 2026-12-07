@@ -176,8 +176,13 @@ Expect exactly one response with `source: "llm_mock-llm"` and the rest `source: 
   clean slate, or just use `POST /api/admin/flush`.
 - **Testing the circuit breaker** — set `MOCK_LLM_FAIL_TIMES=999` in `.env` and restart. The first
   5 requests will fail (each retrying 3 times internally via `tenacity`); the 6th+ will fail fast
-  with `503` in milliseconds instead of retrying, since the circuit breaker has opened. Set it back
-  to `0` afterward.
+  with `503` in milliseconds instead of retrying if no fallback is configured, since the circuit
+  breaker has opened. To try failover instead, use `LLM_PROVIDER=openai` or `anthropic` with
+  `FALLBACK_LLM_PROVIDER=ollama` (or `mock`). Exhausted HTTP 429/5xx retries or an open primary
+  breaker trigger fallback. Inspect `X-Strata-Provider` on successful query/chat responses to
+  see which provider generated the answer. See the
+  [fallback configuration](README.md#resilient-fallback-routing). Set `MOCK_LLM_FAIL_TIMES`
+  back to `0` afterward.
 
 ## Full configuration reference
 

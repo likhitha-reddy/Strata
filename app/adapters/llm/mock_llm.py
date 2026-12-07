@@ -19,6 +19,8 @@ class MockLLMProvider(LLMProvider):
     the retry/circuit-breaker wrapping (app/core/resilience.py) kick in
     against this same zero-key provider, without needing a real outage."""
 
+    provider_name = "mock"
+
     def __init__(self, latency_ms: int = 400, fail_times: int = 0) -> None:
         self._latency_ms = latency_ms
         self._fail_times = fail_times

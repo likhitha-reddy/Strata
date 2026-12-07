@@ -19,7 +19,8 @@ has a reusable answer. This can reduce API costs and response times for repeated
   follow-up questions from accidentally receiving an answer from a different conversation.
 - **Call the model when needed:** cache misses go to the configured provider. Concurrent
   identical misses are coalesced, while retries and a circuit breaker help handle provider
-  failures. Strata does not automatically fail over to a different provider.
+  failures. An optional fallback router switches to a local Ollama model or mock provider
+  when the primary circuit is open or retries exhaust on HTTP 429/5xx.
 - **Work with existing clients:** `/v1/chat/completions` supports non-streaming
   OpenAI-compatible requests, while `/api/query` provides the simple query API.
 - **Show the results:** the built-in `/dashboard` displays cache hits, latency, and estimated
@@ -81,6 +82,40 @@ and `stop`; unsupported options or tools return HTTP 400 rather than being silen
 
 Run regression tests with `python -m pytest tests` after installing `.[dev]`.
 
+## Resilient fallback routing
+
+Configure a primary provider and an optional fallback:
+
+```dotenv
+LLM_PROVIDER=openai
+FALLBACK_LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=llama3.2
+```
+
+Start Ollama and pull the configured model (`ollama pull llama3.2`). Strata connects through
+Ollama's local `/v1/chat/completions` API; no external API key is needed for Ollama.
+OpenAI and Anthropic still require their own keys when selected as primary providers.
+`LLM_PROVIDER=ollama` is also supported; `FALLBACK_LLM_PROVIDER=mock` is useful for demos,
+but returns simulated answers rather than another real model.
+
+The router retries the primary up to three times with exponential backoff. If the primary
+breaker is open, or those retries end with HTTP 429 or 500-599, it calls the fallback.
+Primary and fallback have separate breakers and retry budgets, so an open primary circuit
+cannot block the fallback. After the breaker reset window, new misses try the primary again.
+Other errors (for example HTTP 400/401/404 or connection failures before the breaker opens)
+do not trigger immediate failover. Fallback failures are surfaced rather than hidden or
+recursively routed. Leave `FALLBACK_LLM_PROVIDER` unset to retain fail-fast behavior.
+The primary and fallback must differ. Embedding failures do not trigger LLM failover.
+
+When falling back to Ollama, Strata substitutes `OLLAMA_MODEL` for the requested cloud model,
+while preserving messages, tools, and generation options. The chosen local model must support
+the requested features. Successful `/api/query` and `/v1/chat/completions` responses include
+`X-Strata-Provider: openai`, `anthropic`, `ollama`, or `mock`. This is request-scoped, not a
+global "last provider" value. Cached and coalesced responses report the provider that originally
+generated the stored answer; entries created before provider tracking report `unknown`.
+Fallback answers remain cached under the original request until their normal TTL expires.
+
 ## Screenshots
 
 Five requests against the same underlying fact, fired back-to-back through the dashboard's **Try
@@ -133,7 +168,8 @@ Production-hardening pieces are in too:
   LLM call (Redis lock; followers poll the leader's result instead of duplicating the call).
 - **Retry + circuit breaker** — `tenacity` retries transient failures within a call; a small
   native-asyncio circuit breaker (`app/core/circuit_breaker.py`) opens after sustained failures and
-  fails fast with a `503` instead of continuing to hammer a downed provider.
+  routes to the configured fallback instead of hammering a downed provider (or fails fast
+  with `503` if no fallback is configured).
 - **L2 staleness pruning** — Redis `cache:valid:{id}` keys are the source of truth for whether a
   semantic-match entry is still fresh; a background `TtlPruner` sweeps stale entries out of the
   vector store.

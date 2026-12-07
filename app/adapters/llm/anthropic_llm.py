@@ -9,10 +9,12 @@ from app.core.models import ChatCompletionRequest, make_chat_completion
 
 
 class AnthropicLLMProvider(LLMProvider):
+    provider_name = "anthropic"
+
     def __init__(self, api_key: str | None, model: str, max_tokens: int = 1024) -> None:
         if not api_key:
             raise ValueError("ANTHROPIC_API_KEY is required when LLM_PROVIDER=anthropic")
-        self._client = AsyncAnthropic(api_key=api_key)
+        self._client = AsyncAnthropic(api_key=api_key, max_retries=0)
         self._model = model
         self._max_tokens = max_tokens
 

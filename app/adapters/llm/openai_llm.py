@@ -19,6 +19,8 @@ class OpenAILLMProvider(LLMProvider):
     models (o1/o3) that most proxies don't recognize yet.
     """
 
+    provider_name = "openai"
+
     def __init__(
         self,
         api_key: str | None,
@@ -28,7 +30,7 @@ class OpenAILLMProvider(LLMProvider):
     ) -> None:
         if not api_key:
             raise ValueError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
-        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url or None)
+        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url or None, max_retries=0)
         self._model = model
         self._max_tokens = max_tokens
 

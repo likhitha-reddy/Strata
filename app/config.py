@@ -8,7 +8,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # --- provider selection (the whole point: swap via env var, no code change) ---
-    llm_provider: Literal["mock", "anthropic", "openai"] = "mock"
+    llm_provider: Literal["mock", "anthropic", "openai", "ollama"] = "mock"
+    fallback_llm_provider: Literal["ollama", "mock"] | None = None
     embedding_provider: Literal["local", "openai"] = "local"
     vector_store_provider: Literal["chroma", "qdrant", "pinecone", "pgvector"] = "chroma"
 
@@ -55,6 +56,8 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     mock_llm_latency_ms: int = 400
     mock_llm_fail_times: int = 0
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3.2"
 
     # --- rate limiting ---
     rate_limit_requests_per_minute: int = 120
